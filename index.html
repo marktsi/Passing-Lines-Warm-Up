@@ -136,6 +136,10 @@
   .btn-primary:hover      { background: #e02228; }
   .btn-secondary          { background: transparent; color: #888; border: 1px solid #333; }
   .btn-secondary:hover    { border-color: #666; color: #ccc; }
+  .voice-row { display: flex; justify-content: center; margin-top: 10px; }
+  .btn-voice { background: transparent; color: #888; border: 1px solid #333; font-size: 12px; padding: 6px 14px; }
+  .btn-voice:hover { border-color: #666; color: #ccc; }
+  .btn-voice.on { color: #fff; border-color: #C61D23; background: rgba(198,29,35,0.15); }
 
   .stage { display: flex; align-items: flex-start; gap: 18px; justify-content: center; flex-wrap: wrap; max-width: 100%; }
   .legend-dot.cone { background: #f2d21a; border-radius: 2px; }
@@ -192,6 +196,7 @@
   <button class="btn btn-primary"   id="playBtn" onclick="toggleAuto()">▶ Auto</button>
   <button class="btn btn-secondary" id="nextBtn" onclick="changePhase(1)">Next →</button>
 </div>
+<div class="voice-row" id="voiceRow"><button class="btn btn-voice" id="voiceBtn" onclick="toggleVoice()">🔈 Voiceover: Off</button></div>
 
 <script>
 /*@@ENGINE*/
@@ -1166,6 +1171,33 @@ step({ label:"Repeat", holder:PB, dribble:true, hold:3.8, status:'Progressions',
   desc:"Keep the lines rolling: any skill at the cone, then pass across and join the end of the line opposite." },
   { [PB]:L1(-7), [PC]:WIDES_W })
 ];
+// Voiceover script, one line per step (null = read the on-screen text). [text, cue]: a cue is a short
+// line on a flowing step — Auto doesn't wait for it, so nobody stops on the ball; the explanations sit
+// on the pauses (set-up, held moments, progression starts, Repeat cards), where Auto waits for them.
+const SAY = [
+  [null],
+  ["Every line runs the same pattern, at the same time. Here's one line, close up."],
+  ["Dribble out to the middle cone.", true],
+  ["Outside touch. The outside of the foot takes the ball round the cone. Keep it close, and keep moving."],
+  ["Pass across, follow your pass.", true],
+  ["The receiver does the same, back the other way.", true],
+  [""],
+  ["Pass across, and join the line opposite.", true],
+  ["Receive, and go again.", true],
+  [""],
+  ["Pass, and follow it.", true],
+  ["Keep the lines rolling. Dribble to the cone, outside touch round it, pass across, and join the line opposite."],
+  ["Progression 1. The same pattern, but the touch round the cone is with the inside of the foot."],
+  ["Dribble to the cone.", true],
+  ["Inside touch. The inside of the foot takes the ball round the other side of the cone."],
+  ["Pass across, follow your pass.", true],
+  ["Progression 2. A skill to beat the cone.", true],
+  ["Stepover. The foot circles over the front of the ball, and the body dips to sell it. Then go the other way."],
+  ["Away, the other way.", true],
+  ["Pass across, and follow it.", true],
+  ["Pick a skill each time. Inside touch, stepover, or any skill at the cone. Then pass across, and join the line opposite."]
+];
+PH.forEach((p,i)=>{ const s=SAY[i]||[null]; if(s[0]!=null) p.say=s[0]; if(s[1]) p.cue=true; });
 
 const DRILL = { teams:SPOTS.map(()=>'blue'), roles:SPOTS.map(()=>'att'),
                 oneTouch:false, flow:true, setUp:true, chain:true, rollOn:true, centre:()=>W(L1(0)) };
@@ -1336,6 +1368,51 @@ function renderScene(){
 let current=0, isAuto=false, nextAt=0, VT=0, FZ=null;
 const now = ()=>VT;
 function retrigger(el, cls){ el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
+// ── Voiceover: the device reads each step aloud (Web Speech API), timed in real time (not scene time) ──
+const rnow = ()=>performance.now()/1000;
+const VO = { on:false, ok:typeof speechSynthesis!=='undefined' && typeof SpeechSynthesisUtterance!=='undefined', voice:null, done:true, doneAt:0, endAt:0 };
+function pickVoice(){
+  const vs = VO.ok ? speechSynthesis.getVoices() : [];
+  const score = v=>(/premium|enhanced|natural|neural|online/i.test(v.name) ? 4 : 0) +
+    (/samantha|ava|allison|aria|jenny|google us english|google uk english female|daniel|serena|karen/i.test(v.name) ? 2 : 0) + (/en[-_]US/i.test(v.lang) ? 1 : 0);
+  VO.voice = vs.filter(v=>/^en([-_]|$)/i.test(v.lang)).sort((a,b)=>score(b)-score(a))[0] || null;
+}
+if(VO.ok){ pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+const VO_RATE = .86, VO_GAP = .55;
+function sayText(i){
+  const ph=PH[i];
+  return (ph.say ?? ph.desc).replace(/(\d)\s*–\s*(\d)/g, '$1 to $2').replace(/\s*×\s*/g, ' by ')
+          .replace(/\byds\b/g, 'yards').replace(/\byd\b/g, 'yard').replace(/\s*—\s*/g, ', ');
+}
+function speak(i){
+  if(!VO.on || !VO.ok) return;
+  const text = sayText(i);
+  if(!text || (PH[i].cue && talking())) return;              // a cue never cuts off the line before it
+  hush(); VO.on=true;
+  const parts = (text.match(/[^.!?:]+[.!?:]*/g)||[]).map(s=>s.trim()).filter(Boolean);
+  const run = {};  VO.run = run;
+  VO.done=false; VO.endAt = rnow() + text.split(/\s+/).length/(2.5*VO_RATE) + parts.length*VO_GAP + 2;
+  const say = k=>{
+    if(VO.run!==run) return;
+    if(k>=parts.length){ VO.done=true; VO.doneAt=rnow(); return; }
+    const u = new SpeechSynthesisUtterance(parts[k]);
+    if(VO.voice){ u.voice=VO.voice; u.lang=VO.voice.lang; } else u.lang='en-US';
+    u.rate=VO_RATE; u.pitch=.98;
+    u.onend = u.onerror = ()=>{ if(VO.run===run) VO.gapT=setTimeout(()=>say(k+1), VO_GAP*1000); };
+    VO.u=u; speechSynthesis.speak(u);
+  };
+  say(0);
+}
+function hush(){ if(VO.ok) speechSynthesis.cancel(); clearTimeout(VO.gapT); VO.run=null; VO.done=true; VO.u=null; }
+const talking = ()=>VO.on && ((!VO.done && rnow()<VO.endAt) || rnow()-VO.doneAt < .9);
+const voWait = ()=>talking() && !PH[current].cue;              // Auto / a held moment waits for the line
+function toggleVoice(){
+  VO.on=!VO.on;
+  const b=$id('voiceBtn');
+  b.classList.toggle('on', VO.on); b.textContent = VO.on ? '🔊 Voiceover: On' : '🔈 Voiceover: Off';
+  if(VO.on) speak(current); else hush();
+}
+if(!VO.ok) $id('voiceRow').style.display='none';
 function showFreeze(txt){ const c=$id('call'); c.textContent=txt; c.className='call'; retrigger(c,'show'); }
 function hideFreeze(){ $id('call').classList.remove('show'); }
 
@@ -1355,6 +1432,7 @@ function applyPhase(idx, snap){
   });
   $id('prevBtn').style.opacity = idx===0 ? '0.3':'1';
   $id('nextBtn').style.opacity = idx===PH.length-1 ? '0.3':'1';
+  speak(idx);
   return dur>0 ? dur : 2.5;
 }
 // Forward plays the step; Back jumps straight to the earlier board.
@@ -1374,7 +1452,7 @@ function toggleAuto(){
   nextAt = VT + (current===0 ? PH[0].hold : .6);
 }
 function stopAuto(){
-  isAuto=false;
+  isAuto=false; hush();
   $id('playBtn').textContent='▶ Auto';
 }
 
@@ -1382,14 +1460,14 @@ let lastR=performance.now()/1000;
 function frame(){
   const r=performance.now()/1000, dt=clamp(r-lastR, 1/240, .05); lastR=r;
   if(FZ && FZ.on){                                        // held moment: scene time stands still
-    FZ.left-=dt; if(FZ.left<=0){ FZ=null; hideFreeze(); }
+    FZ.left-=dt; if(FZ.left<=0 && !talking()){ FZ=null; hideFreeze(); }   // (the held moment waits for the voiceover line)
   } else {
     let d=dt;
     if(FZ && VT+d>=FZ.at){ d=Math.max(0, FZ.at-VT); FZ.on=true; showFreeze(FZ.txt); }
     if(d>0){ VT+=d; updateScene(VT, d); }
     skillPose(); ghostLines();
   }
-  if(isAuto && VT>=nextAt){
+  if(isAuto && VT>=nextAt && !voWait()){
     if(current<PH.length-1){ current++; nextAt=VT+applyPhase(current); }
     else stopAuto();
   }
